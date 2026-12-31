@@ -424,18 +424,22 @@ jobs:
           ls -la "$RUNNER_TEMP/vmpkg/"
       # The package goes up as the one file it is, nothing sliced: a release asset is capped at 2 GiB, an artifact is not
       # (archive: false stores the file as it is, so the download is the .vmpkg itself and not a zip around it).
+      # Named explicitly: without `name:` the artifact is called `artifact`, and `gh run download -n
+      # macos-27.2.vmpkg` finds nothing. 90 days is the longest retention a public repository allows:
+      # run 45007832661 built this package on 2026-11-22 and its 14-day artifact was gone by 2027-01-01.
       - uses: actions/upload-artifact@v7
         id: vmpkg_artifact
         with:
+          name: macos-27.2.vmpkg
           path: ${{ runner.temp }}/vmpkg/macos-27.2.vmpkg
           archive: false
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 90
       - uses: actions/upload-artifact@v7
         with:
           name: vmpkg-${{ env.TAG }}-${{ github.run_number }}-report
           path: ${{ runner.temp }}/vmpkg/macos-27.2.vmpkg.report.json
-          retention-days: 14
+          retention-days: 90
       # the encrypted parts in one artifact: zip storing them as they are (compression-level 0), one upload instead of one per part
       - uses: actions/upload-artifact@v7
         with:
