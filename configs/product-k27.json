@@ -95,15 +95,13 @@
   "MACOS_VIRTIO_GPU": "1",
   "MACOS_SND": "1",
   "MACOS_MEDIA": "1",
-  "MACOS_MEDIA_VIDC": "0",
+  "MACOS_MEDIA_VIDC": "1",
   "MACOS_LP_SIP0": "0x2",
   "MACOS_BOOT_MANIFEST_HASH": "1"
  },
  "kernel_args": [
   "vm_compression_limit=1572864",
-  "rootauth=0",
-  "droidvm-touch-digitizer=0",
-  "droidvm-display-hz=60"
+  "rootauth=0"
  ],
  "kexts": [
   "bash k27/build-platform-cpu.sh",
@@ -133,7 +131,6 @@
   ]
  },
  "boot": {
-  "menu_timeout": 0,
   "base_trustcache": "artifacts/27.2/boot/kernel.macho.trustcache",
   "seed": "artifacts/27.2/disk/scratch-data.img",
   "output": "out/product/k27"

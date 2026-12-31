@@ -52,6 +52,18 @@ sys.dont_write_bytecode = True
 
 def load_config(name):
     config = json.loads((ROOT / f'configs/product-{name}.json').read_text())
+    # Fork overlay: configs/product-NAME.json stays byte-identical to Droid-VM-UniXNU/macOS-DroidVM, and this
+    # fork's switches and kernel arguments live in configs/product-NAME.droidvm.json beside it. env and boot keys
+    # replace the base's; kernel_args entries are appended (skipped when the base already has them).
+    overlay = ROOT / f'configs/product-{name}.droidvm.json'
+    if overlay.exists():
+        extra = json.loads(overlay.read_text())
+        config['env'] = dict(config['env'], **extra.get('env', {}))
+        config['boot'] = dict(config.get('boot', {}), **extra.get('boot', {}))
+        config.setdefault('kernel_args', [])
+        for arg in extra.get('kernel_args', []):
+            if arg not in config['kernel_args']:
+                config['kernel_args'].append(arg)
     env = dict(config['env'], MACOS_KERNEL=str(ROOT / config['kc']['output']))
     return config, env
 

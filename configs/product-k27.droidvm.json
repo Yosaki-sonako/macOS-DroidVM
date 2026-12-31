@@ -1,0 +1,12 @@
+{
+ "env": {
+  "MACOS_MEDIA_VIDC": "0"
+ },
+ "kernel_args": [
+  "droidvm-touch-digitizer=0",
+  "droidvm-display-hz=60"
+ ],
+ "boot": {
+  "menu_timeout": 0
+ }
+}
