@@ -12,6 +12,15 @@ GIC_DIST = 0x3fff0000
 GIC_DIST_SIZE = 0x10000
 GIC_REDIST_STRIDE = 0x20000
 PPI_CPU_BITS = 0xff00
+# DroidVM r570/r662 emits stylus and trackpad PCI input devices before virtio-mmio,
+# shifting the four virtio-mmio SPIs (gpu, snd, media-0, media-1) by +2 relative to
+# the older reference configs/k27-generated.dtb (14..17 -> 16..19, INTID 48..51).
+VIRTIO_MMIO_SPIS = {
+    '/virtio_mmio@a000000': 16,
+    '/virtio_mmio@a001000': 17,
+    '/virtio_mmio@a002000': 18,
+    '/virtio_mmio@a003000': 19,
+}
 
 
 def _parse_cpu_set(spec):
@@ -103,6 +112,13 @@ def retarget_fdt(fdt, count, capacities=None):
                 raise ValueError(f'unexpected interrupt in {path}')
             irq_data.extend(struct.pack('>III', kind, number, flags & ~PPI_CPU_BITS | ((1 << count) - 1) << 8))
         node['interrupts'] = bytes(irq_data)
+    for path, spi in VIRTIO_MMIO_SPIS.items():
+        if path not in fdt or not fdt[path].get('compatible', b'').startswith(b'virtio,mmio\0'):
+            raise ValueError(f'missing expected virtio-mmio node {path}')
+        kind, number, flags = struct.unpack('>III', fdt[path]['interrupts'])
+        if kind != 0 or flags != 4:
+            raise ValueError(f'unexpected virtio-mmio interrupt in {path}: {(kind, number, flags)}')
+        fdt[path]['interrupts'] = struct.pack('>III', kind, spi, flags)
     return fdt
 
 
@@ -151,4 +167,13 @@ def verify_adt_cpu_profile(adt, profile):
         raise ValueError('boot ADT GICv3 distributor/redistributor layout does not match the recovery profile')
     if props['device-tree/arm-io/intc:redistributor-stride'] != struct.pack('<Q', GIC_REDIST_STRIDE):
         raise ValueError('boot ADT redistributor stride does not match crosvm')
+    expected_spis = {
+        'device-tree/arm-io/virtio-gpu:gic-spi': 16 + 32,
+        'device-tree/arm-io/virtio-snd:gic-spi': 17 + 32,
+        'device-tree/arm-io/virtio-media-0:gic-spi': 18 + 32,
+        'device-tree/arm-io/virtio-media-1:gic-spi': 19 + 32,
+    }
+    for key, intid in expected_spis.items():
+        if props.get(key) != struct.pack('<I', intid):
+            raise ValueError(f'boot ADT {key} does not match expected INTID {intid}')
     return count
