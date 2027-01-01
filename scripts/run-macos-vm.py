@@ -193,11 +193,11 @@ def make_adt(fdt, dram_size, unique_chip_id, output, cpu_regs='0', gpu=False, vi
             # crosvm layout) to the profile's count before the ADT is derived from it (scripts/recovery_cpu.py).
             if cpu_regs:
                 raise ValueError('a recovery CPU profile must supply all guest vCPUs')
-            from recovery_cpu import profile_cpu_count
+            from recovery_cpu import profile_cpu_spec
 
-            count = profile_cpu_count(cpu_profile)
+            count, capacities, _ = profile_cpu_spec(cpu_profile)
             parsed += ('    import sys\n' f'    sys.path.insert(0, {str(ROOT / "scripts")!r})\n'
-                       '    from recovery_cpu import retarget_fdt\n' f'    retarget_fdt(fdt_nodes, {count})\n')
+                       '    from recovery_cpu import retarget_fdt\n' f'    retarget_fdt(fdt_nodes, {count}, {capacities!r})\n')
         text = text.replace('    vm = describe(parse_fdt(args.fdt.read_bytes()))', parsed + '    vm = describe(fdt_nodes)')
         # crosvm's PL030 RTC supplies wall time before userspace services create absolute deadlines.
         text = text.replace(marker, "              *[node('rtc', [('compatible', b'arm,pl030\\0'),"

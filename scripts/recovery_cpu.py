@@ -14,20 +14,55 @@ GIC_REDIST_STRIDE = 0x20000
 PPI_CPU_BITS = 0xff00
 
 
-def profile_cpu_count(profile):
+def _parse_cpu_set(spec):
+    cpus = set()
+    for part in spec.split(','):
+        part = part.strip()
+        if not part:
+            continue
+        if '-' in part:
+            lo, hi = (int(x.strip()) for x in part.split('-', 1))
+            if lo > hi:
+                raise ValueError(f'invalid CPU range: {part}')
+            cpus.update(range(lo, hi + 1))
+        else:
+            cpus.add(int(part))
+    return cpus
+
+
+def profile_cpu_spec(profile):
     vm = json.loads(Path(profile).read_text())['vm']
     count = vm['cpu_count']
     if type(count) is not int or not 2 <= count <= 8:
-        raise ValueError('expected 2–8 recovery vCPUs')
-    # Every vCPU may run on any of the eight host CPUs. Advertise the weakest
-    # accessible host capacity, as droidvmd would with automatic topology.
-    # droidvmd emits no --cpu-cluster for a single cluster.
-    if (vm['backend'], vm['hypervisor']) != ('crosvm', 'gunyah') or vm['cpu_topology_auto'] is not False or vm['cpu_perf_requests'] is not False \
-            or vm['cpu_affinity'] != ':'.join(f'{i}=0-7' for i in range(count)) \
-            or vm['cpu_capacity'] != ','.join(f'{i}=792' for i in range(count)) \
-            or vm['cpu_clusters'] != f'0-{count - 1}':
-        raise ValueError('expected unpinned, uniform-capacity Gunyah recovery vCPUs')
-    return count
+        raise ValueError('expected 2–8 vCPUs')
+    if (vm['backend'], vm['hypervisor']) != ('crosvm', 'gunyah') or vm['cpu_topology_auto'] is not False or vm['cpu_perf_requests'] is not False:
+        raise ValueError('expected explicit Gunyah CPU topology without auto topology or perf requests')
+    affinity = {}
+    for entry in vm['cpu_affinity'].split(':'):
+        vcpu, hosts = entry.split('=', 1)
+        host_set = _parse_cpu_set(hosts)
+        if not host_set or not host_set <= set(range(8)):
+            raise ValueError(f'invalid host affinity for vCPU {vcpu}: {hosts}')
+        affinity[int(vcpu)] = host_set
+    if set(affinity) != set(range(count)):
+        raise ValueError('cpu_affinity must cover every vCPU 0..count-1')
+    capacities = {}
+    for entry in vm['cpu_capacity'].split(','):
+        vcpu, cap = entry.split('=', 1)
+        cap_val = int(cap)
+        if cap_val <= 0:
+            raise ValueError(f'invalid capacity for vCPU {vcpu}: {cap}')
+        capacities[int(vcpu)] = cap_val
+    if set(capacities) != set(range(count)):
+        raise ValueError('cpu_capacity must cover every vCPU 0..count-1')
+    clusters = [_parse_cpu_set(group) for group in vm['cpu_clusters'].split(';') if group.strip()]
+    if not clusters or sum(len(c) for c in clusters) != count or set().union(*clusters) != set(range(count)):
+        raise ValueError('cpu_clusters must partition vCPUs 0..count-1')
+    return count, capacities, clusters
+
+
+def profile_cpu_count(profile):
+    return profile_cpu_spec(profile)[0]
 
 
 def gic_reg(count):
@@ -37,7 +72,7 @@ def gic_reg(count):
     return GIC_DIST, GIC_DIST_SIZE, GIC_DIST - size, size
 
 
-def retarget_fdt(fdt, count):
+def retarget_fdt(fdt, count, capacities=None):
     cpus = {f'/cpus/cpu@{i:x}': i for i in range(8)}
     available = {path for path, node in fdt.items() if path.startswith('/cpus/') and node.get('device_type') == b'cpu\0'}
     gic = fdt['/intc']
@@ -45,14 +80,16 @@ def retarget_fdt(fdt, count):
             or gic.get('compatible') != b'arm,gic-v3\0' or gic['reg'] != struct.pack('>4Q', *gic_reg(8))
             or '/cpufreq' in fdt):
         raise ValueError('reference tree no longer matches the eight-vCPU crosvm layout')
+    caps = capacities or {i: 792 for i in range(count)}
     for path, i in cpus.items():
         if i < count:
-            fdt[path]['capacity-dmips-mhz'] = struct.pack('>I', 792)
+            fdt[path]['capacity-dmips-mhz'] = struct.pack('>I', caps[i])
         else:
             del fdt[path]
-    for path in list(fdt):
-        if path == '/cpus/cpu-map' or path.startswith('/cpus/cpu-map/'):
-            del fdt[path]
+    if count < 8 or len(set(caps.values())) == 1:
+        for path in list(fdt):
+            if path == '/cpus/cpu-map' or path.startswith('/cpus/cpu-map/'):
+                del fdt[path]
     gic['reg'] = struct.pack('>4Q', *gic_reg(count))
     # The crosvm timer, PMU and watchdog advertise a PPI target mask for
     # all vCPUs. Keep the trigger flags and CPU-independent IRQs intact.
@@ -97,12 +134,14 @@ def adt_properties(data):
 
 
 def verify_adt_cpu_profile(adt, profile):
-    count = profile_cpu_count(profile)
+    count, capacities, _ = profile_cpu_spec(profile)
+    top = max(capacities.values())
     props = adt_properties(adt)
     cpu_regs = {path: value for path, value in props.items() if path.startswith('device-tree/cpus/') and path.endswith(':reg')}
     expected = {f'device-tree/cpus/cpu{i}:reg': struct.pack('<I', i) for i in range(count)}
-    if cpu_regs != expected or any(props.get(path.removesuffix(':reg') + ':cluster-type') != b'P\0' for path in expected):
-        raise ValueError('boot ADT vCPUs or cluster types do not match the recovery profile')
+    expected_types = {f'device-tree/cpus/cpu{i}:cluster-type': (b'P\0' if capacities[i] == top else b'E\0') for i in range(count)}
+    if cpu_regs != expected or any(props.get(path) != expected_type for path, expected_type in expected_types.items()):
+        raise ValueError('boot ADT vCPUs or cluster types do not match the CPU profile')
     # ADT arm-io ranges are <child address, parent address, length>.
     offset, armio_base, size = struct.unpack('<3Q', props['device-tree/arm-io:ranges'])
     dist, dist_size, redist, redist_size = gic_reg(count)
